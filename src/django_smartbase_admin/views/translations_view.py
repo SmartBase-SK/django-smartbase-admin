@@ -304,7 +304,11 @@ class ModelTranslationView(
     def save_translation(self, request, form):
         translation_obj = form.save(commit=False)
         translation_obj.master_id = request.request_data.object_id
-        translation_obj.save()
+        save_on_master = getattr(translation_obj.master, "save_translation", None)
+        if save_on_master:
+            save_on_master(translation_obj)
+        else:
+            translation_obj.save()
         return translation_obj
 
     def get_translation_forms(self, request, object_id=None):
