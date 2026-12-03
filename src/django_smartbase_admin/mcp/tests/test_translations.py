@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldError
@@ -244,6 +245,45 @@ class TranslationMCPTests(TransactionTestCase):
 
         german.refresh_from_db()
         self.assertEqual(german.title, "Browser-updated title")
+
+    def test_detail_saves_through_master_save_translation(self):
+        hooked = []
+
+        def save_translation(master, translation):
+            hooked.append((master.pk, translation.language_code))
+            translation.slug = f"{translation.slug}-from-master"
+            translation.save()
+
+        request = self.tools.request
+        view = request.request_data.configuration.view_map[self.view_id]
+        german = MCPTranslatedArticleTranslation.objects.get(
+            master=self.article, language_code="de"
+        )
+        bind_sbadmin_request_data(
+            request,
+            view=self.view_id,
+            action="detail",
+            modifier="template",
+            object_id=str(self.article.pk),
+            method="POST",
+            post={
+                "id": str(german.pk),
+                "language_code": "de",
+                TRANSLATION_MODEL_KEY: self.translation_table,
+                "title": "Browser-updated title",
+                "slug": "browser-updated-title",
+            },
+        )
+
+        with mock.patch.object(
+            MCPTranslatedArticle, "save_translation", save_translation, create=True
+        ):
+            view.detail(request, "template", object_id=str(self.article.pk))
+
+        german.refresh_from_db()
+        self.assertEqual(hooked, [(self.article.pk, "de")])
+        self.assertEqual(german.title, "Browser-updated title")
+        self.assertEqual(german.slug, "browser-updated-title-from-master")
 
     def test_duplicate_unique_value_across_components_is_invalid(self):
         german_name = f"{self.translation_table}:de"
