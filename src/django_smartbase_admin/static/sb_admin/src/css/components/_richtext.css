@@ -89,6 +89,20 @@
             @apply rounded bg-primary-50 px-2 font-medium text-primary-700;
         }
 
+        .sbadmin-richtext__html-block {
+            @apply relative my-6 rounded border border-dashed border-dark-300 px-8 pb-6 pt-18;
+
+            &::before {
+                @apply absolute left-6 top-2 text-10 text-dark-600;
+                content: "<" attr(data-html-tag) ">";
+            }
+        }
+
+        .sbadmin-richtext__raw-html {
+            @apply inline-block rounded bg-dark-100 px-4 text-12 text-dark-700;
+            font-family: monospace;
+        }
+
         a {
             @apply cursor-pointer text-primary-700 underline decoration-primary-300 transition-colors;
             text-underline-offset: 2px;

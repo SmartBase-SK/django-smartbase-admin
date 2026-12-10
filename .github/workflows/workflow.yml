@@ -15,14 +15,18 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    - name: Set Node.js 18.x
+    - name: Set Node.js 22.x
       uses: actions/setup-node@v4
       with:
-        node-version: 18.x
+        node-version: 22.x
     - name: Run install
       uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:
         cmd: install # will run `yarn install` command    
+    - name: Run JavaScript tests
+      uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
+      with:
+        cmd: test:js
     - name: Build production bundle
       uses: borales/actions-yarn@97ba8bebfe5b549bb7999261698a52a81fd62f1b # v4.2.0
       with:

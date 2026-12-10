@@ -5,6 +5,7 @@ import { Color } from '@tiptap/extension-color'
 import { TextStyle } from '@tiptap/extension-text-style'
 import TextAlign from '@tiptap/extension-text-align'
 import Link from '@tiptap/extension-link'
+import { ListItem } from '@tiptap/extension-list'
 import Mention from '@tiptap/extension-mention'
 import {
     Table,
@@ -12,6 +13,7 @@ import {
     TableHeader,
     TableRow,
 } from '@tiptap/extension-table'
+import { HtmlAttributes, htmlPreservingExtensions } from './richtext_html.js'
 
 const FILER_IMAGE_ID_PATTERN = /^[1-9]\d*$/
 const IMAGE_WIDTH_PATTERN = /^(\d+(?:\.\d+)?)(%|px)$/
@@ -61,11 +63,12 @@ function imageWidthFromElement(element) {
     const widthWithUnit = /^\d+(?:\.\d+)?$/.test(widthAttribute)
         ? `${widthAttribute}px`
         : widthAttribute
-    return sanitizeImageWidth(widthWithUnit) || DEFAULT_IMAGE_WIDTH
+    return sanitizeImageWidth(widthWithUnit)
 }
 
 function imageWidthStyle(value) {
-    return `width: ${sanitizeImageWidth(value) || DEFAULT_IMAGE_WIDTH}`
+    const width = sanitizeImageWidth(value)
+    return width ? {style: `width: ${width}`} : {}
 }
 
 function editorContentWidth(view) {
@@ -84,8 +87,8 @@ function percentageImageWidth(width, view) {
 function staticImageNodeView({node, image, updateImage}) {
     const render = (currentNode) => {
         updateImage(image, currentNode)
-        image.style.width = sanitizeImageWidth(currentNode.attrs.resizeWidth)
-            || DEFAULT_IMAGE_WIDTH
+        image.style.width = sanitizeImageWidth(currentNode.attrs.resizeWidth) || ''
+        image.style.maxWidth = '100%'
         image.style.height = 'auto'
     }
     render(node)
@@ -107,9 +110,11 @@ function resizableImageNodeView({node, editor, view, getPos, image, updateImage}
     let nodeView = null
 
     const applyWidth = (width) => {
-        nodeView.container.style.width = sanitizeImageWidth(width) || DEFAULT_IMAGE_WIDTH
-        nodeView.wrapper.style.width = '100%'
-        image.style.width = '100%'
+        const sanitizedWidth = sanitizeImageWidth(width)
+        nodeView.container.style.width = sanitizedWidth || ''
+        nodeView.wrapper.style.width = sanitizedWidth ? '100%' : ''
+        image.style.width = sanitizedWidth ? '100%' : ''
+        image.style.maxWidth = '100%'
         image.style.height = 'auto'
     }
 
@@ -189,7 +194,7 @@ function filerImage(items, imageClass) {
                     parseHTML: (element) => element.getAttribute('alt'),
                 },
                 resizeWidth: {
-                    default: DEFAULT_IMAGE_WIDTH,
+                    default: null,
                     parseHTML: imageWidthFromElement,
                 },
             }
@@ -220,7 +225,7 @@ function filerImage(items, imageClass) {
                 'data-filer-image-id': filerImageId,
                 ...(resolvedSrc ? {src: resolvedSrc} : {}),
                 alt: item.label || alt || '',
-                style: imageWidthStyle(resizeWidth),
+                ...imageWidthStyle(resizeWidth),
             })]
         },
 
@@ -263,7 +268,7 @@ const OrdinaryImage = Node.create({
             title: {default: null},
             loading: {default: null},
             resizeWidth: {
-                default: DEFAULT_IMAGE_WIDTH,
+                default: null,
                 parseHTML: imageWidthFromElement,
             },
         }
@@ -282,7 +287,7 @@ const OrdinaryImage = Node.create({
 
     renderHTML({HTMLAttributes}) {
         const {resizeWidth, ...attributes} = HTMLAttributes
-        return ['img', mergeAttributes(attributes, {style: imageWidthStyle(resizeWidth)})]
+        return ['img', mergeAttributes(attributes, imageWidthStyle(resizeWidth))]
     },
 
     addNodeView() {
@@ -308,8 +313,8 @@ const OrdinaryImage = Node.create({
 })
 
 const RichTextTable = Table.extend({
-    renderHTML() {
-        return ['table', {}, ['tbody', 0]]
+    renderHTML({HTMLAttributes}) {
+        return ['table', HTMLAttributes, ['tbody', 0]]
     },
 })
 
@@ -424,6 +429,7 @@ function mentionExtension(url) {
 
 function editorExtensions(items, imageClass, mentionUrl) {
     return [
+        HtmlAttributes,
         StarterKit.configure({
             blockquote: false,
             code: false,
@@ -431,9 +437,11 @@ function editorExtensions(items, imageClass, mentionUrl) {
             heading: {levels: [2, 3, 4, 5, 6]},
             horizontalRule: false,
             link: false,
+            listItem: false,
             strike: false,
             underline: false,
         }),
+        ListItem.extend({content: 'block+'}),
         Underline,
         TextStyle,
         Color,
@@ -453,6 +461,7 @@ function editorExtensions(items, imageClass, mentionUrl) {
         filerImage(items, imageClass),
         OrdinaryImage,
         mentionExtension(mentionUrl),
+        ...htmlPreservingExtensions(),
     ]
 }
 

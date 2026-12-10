@@ -6575,6 +6575,12 @@ python runtests.py django_smartbase_admin.audit.tests.test_audit_integration.Tes
 python runtests.py django_smartbase_admin.audit.tests.test_audit_integration.TestAdminCRUD.test_create_logs_new_values
 ```
 
+JavaScript tests use Node's built-in test runner with jsdom (after `yarn install`):
+
+```bash
+yarn test:js
+```
+
 ### Test Structure
 
 | File | What it tests |
@@ -6583,6 +6589,7 @@ python runtests.py django_smartbase_admin.audit.tests.test_audit_integration.Tes
 | `src/django_smartbase_admin/audit/tests/test_diff.py` | Unit tests for `compute_diff`, `compute_bulk_diff`, `compute_bulk_snapshot` |
 | `src/django_smartbase_admin/audit/tests/test_audit_integration.py` | Integration tests for audit logging (CRUD, bulk ops, inlines, M2M, request grouping) |
 | `tests/settings.py` | Minimal Django settings for standalone test runs |
+| `tests/js/richtext.test.mjs` | Rich text editor HTML round-trips (kept markup, placeholders, toolbar styles) |
 | `runtests.py` | Test runner entry point |
 
 ### Adding New Tests

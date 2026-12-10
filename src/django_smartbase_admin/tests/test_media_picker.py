@@ -870,13 +870,32 @@ class MediaPickerViewTests(TestCase):
         self.assertIn('data-filer-image-id="12"', value)
         self.assertIn('title="Image"', value)
         self.assertIn('loading="lazy"', value)
-        self.assertIn('style="width:100%"', value)
+        self.assertIn('style="width:100%;position:fixed"', value)
         self.assertIn('style="color:#123abc;text-transform:uppercase"', value)
         self.assertNotIn("script", value)
         self.assertNotIn("javascript:", value)
         self.assertNotIn("onclick", value)
         self.assertNotIn("onerror", value)
-        self.assertNotIn("position", value)
+
+    def test_richtext_widget_keeps_admin_markup(self):
+        class RichTextForm(forms.Form):
+            content = forms.CharField(required=False, widget=SBAdminRichTextWidget())
+
+        markup = (
+            '<section class="faq" itemscope="" itemtype="https://schema.org/FAQPage">'
+            '<details itemscope="" itemprop="mainEntity" '
+            'itemtype="https://schema.org/Question" open="">'
+            '<summary itemprop="name">Question?</summary>'
+            '<div itemprop="acceptedAnswer" data-answer="1" aria-label="Answer">'
+            '<p style="font-size:20px;margin-top:8px">Answer '
+            '<a class="btn btn-primary" href="/x" target="_blank" rel="noopener">Go</a>'
+            "</p></div></details></section>"
+            '<iframe src="https://www.youtube.com/embed/x" allowfullscreen=""></iframe>'
+        )
+        form = RichTextForm(data={"content": markup})
+
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.cleaned_data["content"], markup)
 
     def test_required_richtext_relies_on_backend_validation(self):
         class RequiredRichTextForm(forms.Form):

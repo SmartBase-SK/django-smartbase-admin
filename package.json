@@ -3,6 +3,7 @@
   "scripts": {
     "dev": "gulp svg-sprites --gulpfile gulpfile.js && webpack --watch --config src/django_smartbase_admin/static/sb_admin/build/webpack.dev.js",
     "build": "gulp svg-sprites --gulpfile gulpfile.js && webpack --progress --config src/django_smartbase_admin/static/sb_admin/build/webpack.prod.js",
+    "test:js": "node --test tests/js/richtext.test.mjs",
     "svg-sprites": "gulp svg-sprites --gulpfile gulpfile.js",
     "commitlint": "commitlint --from=HEAD~$COMMIT_COUNT",
     "release": "standard-version release --issueUrlFormat='http://redmine.smartbase.sk/issues/{{id}}' --compareUrlFormat='{{host}}/dev/django_smartshop/compare/{{previousTag}}...{{currentTag}}' --commitUrlFormat='{{host}}/dev/django_smartshop/commit/{{hash}}'",
@@ -19,6 +20,7 @@
     "@tiptap/core": "3.30.5",
     "@tiptap/extension-color": "3.30.5",
     "@tiptap/extension-link": "3.30.5",
+    "@tiptap/extension-list": "3.30.5",
     "@tiptap/extension-mention": "3.30.5",
     "@tiptap/extension-table": "3.30.5",
     "@tiptap/extension-text-align": "3.30.5",
@@ -63,6 +65,7 @@
     "gulp": "^4.0.2",
     "gulp-svgmin": "^4.1.0",
     "gulp-svgstore": "^9.0.0",
+    "jsdom": "^16.4.0",
     "merge-stream": "^2.0.0",
     "mini-css-extract-plugin": "^2.2.2",
     "postcss": "^8.3.6",

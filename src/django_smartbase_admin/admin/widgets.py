@@ -357,35 +357,91 @@ class _RichTextImageIdParser(HTMLParser):
             self.image_ids.append(image_id)
 
 
+_RICH_TEXT_ALLOWED_TAGS = nh3.ALLOWED_TAGS | {
+    "address",
+    "audio",
+    "button",
+    "iframe",
+    "main",
+    "meta",
+    "picture",
+    "search",
+    "section",
+    "source",
+    "track",
+    "video",
+}
 _RICH_TEXT_ALLOWED_ATTRIBUTES = {
     tag: set(attributes) for tag, attributes in nh3.ALLOWED_ATTRIBUTES.items()
 }
-_RICH_TEXT_ALLOWED_ATTRIBUTES["*"] = {"style"}
-_RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("img", set()).update(
-    {"data-filer-image-id", "loading", "title"}
-)
-_RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("td", set()).add("colwidth")
-_RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("th", set()).add("colwidth")
-_RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("span", set()).update(
-    {"data-type", "data-id", "data-label", "data-mention-suggestion-char"}
-)
+_RICH_TEXT_ALLOWED_ATTRIBUTES["*"] = {
+    "class",
+    "dir",
+    "hidden",
+    "id",
+    "itemid",
+    "itemprop",
+    "itemref",
+    "itemscope",
+    "itemtype",
+    "lang",
+    "role",
+    "style",
+    "title",
+}
+for _tag, _attributes in {
+    "a": {"rel", "target"},
+    "audio": {"autoplay", "controls", "loop", "muted", "preload", "src"},
+    "button": {"type"},
+    "details": {"open"},
+    "iframe": {
+        "allow",
+        "allowfullscreen",
+        "height",
+        "loading",
+        "referrerpolicy",
+        "src",
+        "width",
+    },
+    "img": {"data-filer-image-id", "decoding", "loading", "sizes", "srcset"},
+    "meta": {"content"},
+    "ol": {"reversed", "type"},
+    "source": {"media", "sizes", "src", "srcset", "type"},
+    "td": {"colwidth"},
+    "th": {"colwidth"},
+    "track": {"default", "kind", "label", "src", "srclang"},
+    "video": {
+        "autoplay",
+        "controls",
+        "height",
+        "loop",
+        "muted",
+        "playsinline",
+        "poster",
+        "preload",
+        "src",
+        "width",
+    },
+}.items():
+    _RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault(_tag, set()).update(_attributes)
 
 
 def _sanitize_rich_text(value):
-    """Sanitize submitted HTML while preserving the attributes Tiptap emits.
+    """Sanitize submitted HTML, keeping everything except scripting.
 
-    The nh3 defaults provide the security allowlist, but omit ``style``, filer image
-    IDs, image metadata, table ``colwidth`` and the data of mentions. Those attributes are added above,
-    with CSS still restricted to the properties supported by this editor.
-    ``link_rel`` is disabled because Tiptap does not emit ``rel`` without ``target``.
+    Admins may store any styling, classes, microdata, ``data-*`` and ``aria-*``
+    attributes, structural tags and embedded media. Scripts, event handlers and
+    ``javascript:`` URLs are removed. ``link_rel`` is disabled so links keep their own
+    ``rel``.
     """
     if value is None or value == "":
         return value
     return nh3.clean(
         str(value),
-        tags=nh3.ALLOWED_TAGS,
+        tags=_RICH_TEXT_ALLOWED_TAGS,
+        clean_content_tags={"script", "style"},
         attributes=_RICH_TEXT_ALLOWED_ATTRIBUTES,
-        filter_style_properties={"color", "text-align", "text-transform", "width"},
+        generic_attribute_prefixes={"aria-", "data-"},
         link_rel=None,
     )
 
