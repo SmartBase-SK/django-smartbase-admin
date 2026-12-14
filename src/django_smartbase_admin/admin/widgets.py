@@ -360,7 +360,7 @@ class _RichTextImageIdParser(HTMLParser):
 _RICH_TEXT_ALLOWED_ATTRIBUTES = {
     tag: set(attributes) for tag, attributes in nh3.ALLOWED_ATTRIBUTES.items()
 }
-_RICH_TEXT_ALLOWED_ATTRIBUTES["*"] = {"style"}
+_RICH_TEXT_ALLOWED_ATTRIBUTES["*"] = {"class", "style"}
 _RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("img", set()).update(
     {"data-filer-image-id", "loading", "title"}
 )
@@ -374,7 +374,7 @@ _RICH_TEXT_ALLOWED_ATTRIBUTES.setdefault("span", set()).update(
 def _sanitize_rich_text(value):
     """Sanitize submitted HTML while preserving the attributes Tiptap emits.
 
-    The nh3 defaults provide the security allowlist, but omit ``style``, filer image
+    The nh3 defaults provide the security allowlist, but omit ``class``, ``style``, filer image
     IDs, image metadata, table ``colwidth`` and the data of mentions. Those attributes are added above,
     with CSS still restricted to the properties supported by this editor.
     ``link_rel`` is disabled because Tiptap does not emit ``rel`` without ``target``.
