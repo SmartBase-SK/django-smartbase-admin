@@ -1,13 +1,16 @@
+import re
 from io import BytesIO
 from unittest import mock
 
 from django.contrib import admin
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin
+from django.contrib.staticfiles import finders
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import path, reverse
-from filer.models import File, Folder, Image
+from filer.admin import ClipboardAdmin
+from filer.models import Clipboard, File, Folder, Image
 from PIL import Image as PILImage
 
 from django_smartbase_admin.admin.site import SBAdminSite
@@ -50,6 +53,7 @@ test_admin_site.register(get_user_model(), UserAdmin)
 test_admin_site.register(Folder, SBAdminFilerFolderAdmin)
 test_admin_site.register(File, SBAdminFilerFileAdmin)
 test_admin_site.register(Image, SBAdminFilerImageAdmin)
+test_admin_site.register(Clipboard, ClipboardAdmin)
 
 urlpatterns = [
     path("sb-admin/", test_admin_site.urls),
@@ -113,6 +117,29 @@ class FilerIntegrationTests(TestCase):
         self.assertNotContains(response, 'name="file-clear"')
         self.assertNotContains(response, 'name="_addanother"')
         self.assertNotContains(response, "field-display_canonical")
+
+    def test_folder_listing_loads_only_scripts_the_installed_filer_ships(self):
+        response = self.client.get(reverse("sb_admin:filer-directory_listing-root"))
+
+        self.assertEqual(response.status_code, 200)
+        scripts = re.findall(
+            r'<script[^>]+src="/static/(filer/[^"?]+)', response.content.decode()
+        )
+        self.assertTrue(scripts)
+        self.assertEqual([s for s in scripts if not finders.find(s)], [])
+
+    def test_folder_listing_loads_no_es_module_sources(self):
+        response = self.client.get(reverse("sb_admin:filer-directory_listing-root"))
+
+        scripts = re.findall(
+            r'<script[^>]+src="/static/(filer/[^"?]+)', response.content.decode()
+        )
+        module_sources = []
+        for script in scripts:
+            with open(finders.find(script), encoding="utf-8") as source:
+                if re.search(r"^(import|export) ", source.read(), re.MULTILINE):
+                    module_sources.append(script)
+        self.assertEqual(module_sources, [])
 
     def test_missing_image_redirects_instead_of_failing(self):
         response = self.client.get(

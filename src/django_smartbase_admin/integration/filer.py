@@ -1,14 +1,17 @@
 import copy
+import re
 
 from django.contrib import admin
 from django.contrib.admin.utils import unquote
 from django.db.models import BooleanField, Case, Q, Value, When
 from django.core.exceptions import PermissionDenied
 from django.http import HttpResponseRedirect
+from django.template.response import TemplateResponse
 from django.template.defaultfilters import filesizeformat
 from django.urls import NoReverseMatch, reverse
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
+from filer import __version__ as filer_version
 from filer.admin import FileAdmin, FolderAdmin
 from filer.admin.fileadmin import FileAdminChangeFrom
 from filer.models import File, Folder, Image
@@ -23,6 +26,12 @@ from django_smartbase_admin.utils import (
     SBAdminNoHistoryDetailMixin,
     sb_admin_filer_directory_listing_url_for_file,
 )
+
+
+# django-filer 3.4 replaced its filer/js/libs scripts with one webpack bundle.
+FILER_HAS_JS_BUNDLE = tuple(
+    int(part) for part in re.findall(r"\d+", filer_version)[:2]
+) >= (3, 4)
 
 
 def redirect_to_sb_admin(response):
@@ -51,9 +60,10 @@ class SBAdminFilerFolderAdmin(SBAdminThirdParty, FolderAdmin):
         return []
 
     def directory_listing(self, request, folder_id=None, viewtype=None):
-        return redirect_to_sb_admin(
-            super().directory_listing(request, folder_id, viewtype)
-        )
+        response = super().directory_listing(request, folder_id, viewtype)
+        if isinstance(response, TemplateResponse):
+            response.context_data["filer_js_bundle"] = FILER_HAS_JS_BUNDLE
+        return redirect_to_sb_admin(response)
 
 
 class SBAdminFilerFileForm(FileAdminChangeFrom):
