@@ -27,11 +27,10 @@ from django_smartbase_admin.utils import (
     sb_admin_filer_directory_listing_url_for_file,
 )
 
-
-# django-filer 3.4 replaced its filer/js/libs scripts with one webpack bundle.
+# django-filer 3.4.1 replaced its filer/js/libs scripts with one webpack bundle.
 FILER_HAS_JS_BUNDLE = tuple(
-    int(part) for part in re.findall(r"\d+", filer_version)[:2]
-) >= (3, 4)
+    int(part) for part in re.findall(r"\d+", filer_version)[:3]
+) >= (3, 4, 1)
 
 
 def redirect_to_sb_admin(response):
