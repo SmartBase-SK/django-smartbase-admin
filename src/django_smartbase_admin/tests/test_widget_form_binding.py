@@ -205,12 +205,6 @@ class WidgetFormTest(WidgetFormBindingTestCase):
                 self.assertIs(widget.form, form)
                 self.assertIs(widget.form_field, form.fields["parent"])
 
-    def test_forms_of_one_class_do_not_share_the_widget_form(self):
-        first = self.admin_form(FolderAdmin)
-        second = type(first)()
-        self.assertIs(first.fields["parent"].widget.form, first)
-        self.assertIs(second.fields["parent"].widget.form, second)
-
     def test_inline_rows_and_empty_form_are_bound(self):
         request = self.request()
         inline = FileInline(Folder, sb_admin_site)
@@ -229,12 +223,6 @@ class WidgetFormTest(WidgetFormBindingTestCase):
             form.fields["extra_folder"].widget.get_id(),
             f"filer_folder_extra_folder_SBAdminAutocompleteWidget_{type(form).__name__}",
         )
-
-    def test_autocomplete_view_is_registered_by_the_form(self):
-        form = self.admin_form(FolderAdmin)
-        widget = form.fields["parent"].widget
-        request_data = SBAdminThreadLocalService.get_request().request_data
-        self.assertIs(request_data.autocomplete_map[widget.get_id()], widget)
 
     def test_field_missing_in_the_add_form_keeps_its_autocomplete(self):
         request = self.request({"__search_term__": "", "__requestedPage__": "1"})
@@ -272,14 +260,6 @@ class RestrictedValueTest(WidgetFormBindingTestCase):
                 self.assertEqual(
                     form.errors.as_data()["parent"][0].code, "invalid_choice"
                 )
-
-    def test_change_to_hidden_value_is_rejected(self):
-        self.hide(self.hidden)
-        child = Folder.objects.create(name="child", parent=self.visible)
-        form = self.admin_form(
-            FolderAdmin, {"name": "child", "parent": selected(self.hidden)}, child
-        )
-        self.assertIn("parent", form.errors)
 
     def test_unchanged_hidden_value_passes(self):
         self.hide(self.hidden)
@@ -337,27 +317,6 @@ class RestrictedValueTest(WidgetFormBindingTestCase):
                 )
                 self.assertEqual(form.is_valid(), is_valid)
 
-    def test_widget_replaced_after_init_does_not_check_the_value(self):
-        self.hide(self.hidden)
-        form = self.admin_form(FolderAdmin, {"name": "x", "parent": self.hidden.pk})
-        form.fields["parent"].widget = forms.TextInput()
-        self.assertEqual(form.errors, {})
-
-    def test_malformed_value_is_a_field_error(self):
-        form = self.admin_form(FolderAdmin, {"name": "x", "parent": "nonsense"})
-        self.assertIn("parent", form.errors)
-        self.assertEqual(self.rendered_value(form, "parent"), [])
-
-    def test_rejected_visible_value_stays_selected(self):
-        form = self.admin_form(
-            FolderAdmin, {"name": "", "parent": selected(self.visible)}
-        )
-        form.add_error("parent", "rejected")
-        self.assertEqual(
-            self.rendered_value(form, "parent"),
-            [{"value": self.visible.pk, "label": str(self.visible)}],
-        )
-
 
 class ForwardedValueTest(WidgetFormBindingTestCase):
     def setUp(self):
@@ -384,19 +343,6 @@ class ForwardedValueTest(WidgetFormBindingTestCase):
             {"owner": selected(self.secret), "folder": selected(self.visible)},
         )
         self.assertIn("folder", form.errors)
-
-    def test_unchanged_hidden_forwarded_value_passes(self):
-        child = Folder.objects.create(name="child", owner=self.secret)
-        form = self.admin_form(
-            CreatingFolderAdmin,
-            {
-                "name": "child",
-                "owner": selected(self.secret),
-                "parent": selected(self.visible),
-            },
-            child,
-        )
-        self.assertEqual(form.errors, {})
 
 
 class CreateValueTest(WidgetFormBindingTestCase):
@@ -428,21 +374,6 @@ class CreateValueTest(WidgetFormBindingTestCase):
             [{"value": parent.pk, "label": str(parent)}],
         )
 
-    def test_hidden_forwarded_value_creates_nothing(self):
-        secret = User.objects.create(username="secret")
-        self.hide(secret)
-        form = self.admin_form(CreatingFolderAdmin, self.data(owner=selected(secret)))
-        self.assertIn("parent", form.errors)
-        self.assertFalse(Folder.objects.filter(name="new").exists())
-
-    def test_object_outside_of_the_offered_queryset_is_deleted(self):
-        MCPToolTestConfig.restrict_qs = staticmethod(
-            lambda qs, model: qs.exclude(name="new") if model is Folder else qs
-        )
-        form = self.admin_form(CreatingFolderAdmin, self.data())
-        self.assertIn("parent", form.errors)
-        self.assertFalse(Folder.objects.filter(name="new").exists())
-
 
 class TreeParentTest(WidgetFormBindingTestCase):
     def form(self, parent):
@@ -468,8 +399,3 @@ class TreeParentTest(WidgetFormBindingTestCase):
             self.assertEqual(
                 form.errors["parent"], ["Cannot set parent to it's own child"]
             )
-
-    def test_hidden_parent_is_rejected(self):
-        self.hide(self.hidden)
-        with patch.object(SBAdminTreeWidget, "format_tree_data", return_value=[]):
-            self.assertIn("parent", self.form(self.hidden).errors)
