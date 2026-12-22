@@ -1508,22 +1508,50 @@ class SBAdminAutocompleteWidget(
             if forward_field_name not in post_data:
                 continue
 
-            raw_value = post_data.get(forward_field_name)
+            raw_value = self.get_forwarded_raw_value(
+                post_data, forward_field, forward_field_name
+            )
             self._validate_forwarded_value(request, forward_field, raw_value)
             forward_data[forward_field] = raw_value
 
         return forward_data
 
-    def _validate_forwarded_value(self, request, field_name, raw_value):
-        form_model = getattr(getattr(self.form, "_meta", None), "model", None)
+    def get_forwarded_raw_value(self, post_data, field_name, html_name):
+        """The value autocomplete.js forwards while the user searches."""
         source_field = getattr(self.form, "fields", {}).get(field_name)
-        try:
-            model_field = form_model._meta.get_field(field_name) if form_model else None
-        except FieldDoesNotExist:
-            model_field = None
-        if not isinstance(model_field, (ForeignKey, OneToOneField)) and not isinstance(
+        source_widget = getattr(source_field, "widget", None)
+        if hasattr(post_data, "getlist"):
+            values = post_data.getlist(html_name)
+            if len(values) > 1:
+                if isinstance(source_widget, forms.CheckboxSelectMultiple):
+                    return values
+                if isinstance(source_widget, forms.SelectMultiple):
+                    return values[0]
+        return post_data.get(html_name)
+
+    def references_model(self, field_name):
+        """Whether the forwarded field is a foreign key of the form model, or of
+        the object that is going to be created with it."""
+        models = [
+            getattr(getattr(self.form, "_meta", None), "model", None)
+            or getattr(self.form, "model", None)
+        ]
+        if field_name in (self.forward_to_create or []):
+            models.append(self.model)
+        for model in filter(None, models):
+            try:
+                model_field = model._meta.get_field(field_name)
+            except FieldDoesNotExist:
+                continue
+            if isinstance(model_field, (ForeignKey, OneToOneField)):
+                return True
+        return False
+
+    def _validate_forwarded_value(self, request, field_name, raw_value):
+        source_field = getattr(self.form, "fields", {}).get(field_name)
+        if not isinstance(
             source_field, forms.ModelChoiceField
-        ):
+        ) and not self.references_model(field_name):
             return
 
         values = self.parse_value_list_from_input(request, raw_value)
@@ -1644,6 +1672,7 @@ class SBAdminAutocompleteWidget(
         values = self.parse_value_list_from_input(request, value)
         initial = self.get_initial_values(request, form_field, self.field_name)
         if not is_create and {str(item) for item in values} == initial:
+            self.allow_submitted_values(values)
             return field_clean(value)
 
         forward_data = self.get_forward_data(request, name)
@@ -1660,15 +1689,23 @@ class SBAdminAutocompleteWidget(
         new_values = [item for item in values if str(item) not in initial]
         if new_values:
             self.validate_new_values(request, new_values, queryset)
-        if not self.keeps_field_queryset():
-            if len(new_values) == len(values):
-                form_field.queryset = queryset
-            else:
-                key = form_field.to_field_name or "pk"
-                form_field.queryset = queryset.model._default_manager.filter(
-                    **{f"{key}__in": values}
-                )
+        if len(new_values) < len(values):
+            self.allow_submitted_values(values)
+        elif not self.keeps_field_queryset():
+            form_field.queryset = queryset
         return field_clean(value)
+
+    def allow_submitted_values(self, values):
+        """Let the field accept values that are already checked by the widget."""
+        form_field = self.form_field
+        if self.keeps_field_queryset() or not isinstance(
+            form_field, forms.ModelChoiceField
+        ):
+            return
+        key = form_field.to_field_name or "pk"
+        form_field.queryset = self.model._default_manager.filter(
+            **{f"{key}__in": values}
+        )
 
     def validate_new_values(self, request, values, queryset):
         unreachable = self.find_unreachable_value(
@@ -1690,13 +1727,14 @@ class SBAdminAutocompleteWidget(
 
         new_obj = self.create_new_obj(value, queryset, request, forward_data)
         try:
-            if self.find_unreachable_value(queryset, "pk", [new_obj.pk]) is not None:
+            created_object = queryset.filter(pk=new_obj.pk).first()
+            if created_object is None:
                 raise self.get_invalid_choice_error(value)
             cleaned_value = field_clean(getattr(new_obj, key))
         except ValidationError:
             new_obj.delete()
             raise self.get_invalid_choice_error(value)
-        self.created_object = new_obj
+        self.created_object = created_object
         self.created_from_value = value
         return cleaned_value
 

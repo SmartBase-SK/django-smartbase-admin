@@ -4,6 +4,8 @@ from unittest.mock import patch
 from django import forms
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.db.models import Count, Q
+from django.http import QueryDict
 from django.test import RequestFactory, TestCase, override_settings
 from filer.models import File, Folder
 
@@ -16,6 +18,8 @@ from django_smartbase_admin.admin.admin_base import (
 from django_smartbase_admin.admin.site import sb_admin_site
 from django_smartbase_admin.admin.widgets import (
     SBAdminAutocompleteWidget,
+    SBAdminHiddenWidget,
+    SBAdminMultipleChoiceWidget,
     SBAdminTreeWidget,
 )
 from django_smartbase_admin.engine.request import SBAdminViewRequestData
@@ -65,6 +69,54 @@ class CreatingFolderAdmin(FolderAdmin):
             create_value_field="name",
             forward=["owner"],
             forward_to_create=["owner"],
+        )
+
+
+class CountingWidget(SBAdminAutocompleteWidget):
+    def get_queryset(self, request=None):
+        return super().get_queryset(request).annotate(child_count=Count("children"))
+
+
+class ComputedLabelAdmin(FolderAdmin):
+    def get_autocomplete_widget(
+        self, request, form_field, db_field, model, multiselect=False
+    ):
+        return CountingWidget(
+            form_field,
+            model=model,
+            multiselect=False,
+            allow_add=True,
+            create_value_field="name",
+            label_lambda=lambda request, item: f"{item.name} ({item.child_count})",
+        )
+
+
+class CheckboxForwardForm(SBAdminBaseForm):
+    names = forms.MultipleChoiceField(
+        choices=[("visible", "visible"), ("hidden", "hidden")],
+        widget=SBAdminMultipleChoiceWidget(),
+    )
+
+    class Meta:
+        model = Folder
+        fields = ("name", "parent")
+
+
+class CheckboxForwardAdmin(FolderAdmin):
+    form = CheckboxForwardForm
+    fieldsets = ((None, {"fields": ("name", "names", "parent")}),)
+
+    def get_autocomplete_widget(
+        self, request, form_field, db_field, model, multiselect=False
+    ):
+        return SBAdminAutocompleteWidget(
+            form_field,
+            model=model,
+            multiselect=False,
+            forward=["names"],
+            filter_search_lambda=lambda request, term, forward: Q(
+                name__in=forward["names"]
+            ),
         )
 
 
@@ -135,6 +187,26 @@ class ForwardingForm(SBAdminBaseFormInit, forms.Form):
             model=Folder, multiselect=False, forward=["owner"]
         ),
     )
+
+
+class HiddenParentForm(SBAdminBaseFormInit, forms.Form):
+    parent = forms.IntegerField(required=False, widget=SBAdminHiddenWidget())
+    folder = forms.ModelChoiceField(
+        Folder.objects.all(),
+        required=False,
+        widget=SBAdminAutocompleteWidget(
+            model=Folder,
+            multiselect=False,
+            allow_add=True,
+            create_value_field="name",
+            forward=["parent"],
+            forward_to_create=["parent"],
+        ),
+    )
+
+
+class HiddenParentModelForm(HiddenParentForm):
+    model = Folder
 
 
 @override_settings(
@@ -296,6 +368,23 @@ class RestrictedValueTest(WidgetFormBindingTestCase):
                 )
                 self.assertEqual(form.is_valid(), is_valid)
 
+    def test_unchanged_value_of_a_field_without_own_choices(self):
+        permission = Permission.objects.first()
+        form = self.standalone_form(
+            StandaloneForm,
+            {
+                "folder": selected(self.visible),
+                "permissions": selected(permission),
+            },
+            initial={
+                "folder": self.visible.pk,
+                "permissions": selected(permission),
+            },
+        )
+        self.assertEqual(form.errors, {})
+        self.assertEqual(form.cleaned_data["folder"], self.visible)
+        self.assertEqual(list(form.cleaned_data["permissions"]), [permission])
+
     def test_hidden_item_of_a_multiselect(self):
         kept, allowed, forbidden = Permission.objects.all()[:3]
         self.hide(kept, forbidden)
@@ -344,6 +433,23 @@ class ForwardedValueTest(WidgetFormBindingTestCase):
         )
         self.assertIn("folder", form.errors)
 
+    def test_forwarded_parent_without_a_model_choice_field(self):
+        self.hide(self.hidden)
+        for form_class in (HiddenParentForm, HiddenParentModelForm):
+            with self.subTest(form_class=form_class.__name__):
+                form = self.standalone_form(
+                    form_class,
+                    {"parent": str(self.hidden.pk), "folder": created("new")},
+                )
+                self.assertIn("folder", form.errors)
+                self.assertFalse(Folder.objects.filter(name="new").exists())
+
+    def test_all_checked_values_are_forwarded(self):
+        data = QueryDict(mutable=True)
+        data.update({"name": "x", "parent": selected(self.visible)})
+        data.setlist("names", ["visible", "hidden"])
+        self.assertEqual(self.admin_form(CheckboxForwardAdmin, data).errors, {})
+
 
 class CreateValueTest(WidgetFormBindingTestCase):
     def data(self, **kwargs):
@@ -372,6 +478,16 @@ class CreateValueTest(WidgetFormBindingTestCase):
         self.assertEqual(
             self.rendered_value(form, "parent"),
             [{"value": parent.pk, "label": str(parent)}],
+        )
+
+    def test_created_object_is_rendered_with_a_computed_label(self):
+        form = self.admin_form(
+            ComputedLabelAdmin, {"name": "", "parent": created("new")}
+        )
+        self.assertEqual(list(form.errors), ["name"])
+        self.assertEqual(
+            [item["label"] for item in self.rendered_value(form, "parent")],
+            ["new (0)"],
         )
 
 
