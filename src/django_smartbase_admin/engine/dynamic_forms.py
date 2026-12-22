@@ -99,6 +99,14 @@ def _dynamic_region_widget_has_data(
     )
 
 
+def init_form_widgets(form, view, request) -> None:
+    """Give the widgets of ``form.fields`` the form instance they belong to."""
+    for field_name, form_field in form.fields.items():
+        init_widget = getattr(form_field.widget, "init_widget_dynamic", None)
+        if init_widget is not None:
+            init_widget(form, form_field, field_name, view, request)
+
+
 class SBInactiveFieldPolicy(models.TextChoices):
     CLEAR = "clear", _("Clear")
     PRESERVE = "preserve", _("Preserve")
@@ -249,6 +257,9 @@ class SBAdminDynamicFormMixin:
                 threadsafe_request = None
         self.request = threadsafe_request
         super().__init__(*args, **kwargs)
+        # SBAdminBaseFormInit does it on its own, after this constructor.
+        if not hasattr(self, "init_widgets_dynamic"):
+            init_form_widgets(self, self.view, threadsafe_request)
         self.prepare_dynamic_regions(threadsafe_request)
 
     @staticmethod
