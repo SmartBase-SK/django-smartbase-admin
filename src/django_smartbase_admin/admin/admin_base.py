@@ -71,6 +71,7 @@ from django_smartbase_admin.engine.dynamic_forms import (
     SBADMIN_DYNAMIC_REGION_PREFIX_PARAM,
     SBADMIN_DYNAMIC_REGION_PARAM,
     SBAdminDynamicFormMixin,
+    init_form_widgets,
     dynamic_region_initial_from_data,
 )
 from django_smartbase_admin.services.thread_local import SBAdminThreadLocalService
@@ -314,9 +315,7 @@ class SBAdminFormFieldWidgetsMixin:
                     db_field.target_field.model,
                     multiselect=False,
                 )
-            form_field_widget_instance.init_widget_dynamic(
-                self, form_field, db_field.name, self, request
-            )
+            form_field_widget_instance.init_widget_static(self, db_field.name, request)
             form_field.widget = form_field_widget_instance
         return form_field
 
@@ -339,9 +338,7 @@ class SBAdminFormFieldWidgetsMixin:
                     db_field.target_field.model,
                     multiselect=True,
                 )
-            form_field_widget_instance.init_widget_dynamic(
-                self, form_field, db_field.name, self, request
-            )
+            form_field_widget_instance.init_widget_static(self, db_field.name, request)
             form_field.widget = form_field_widget_instance
             if form_field.help_text == _(
                 "Hold down “Control”, or “Command” on a Mac, to select more than one."
@@ -391,16 +388,7 @@ class SBAdminBaseFormInit(SBAdminFormFieldWidgetsMixin, FormFieldsetMixin):
             )
 
     def init_widgets_dynamic(self, request):
-        for field in self.fields:
-            if not hasattr(self.fields[field].widget, "init_widget_dynamic"):
-                continue
-            self.fields[field].widget.init_widget_dynamic(
-                self,
-                self.fields[field],
-                field,
-                self.view,
-                request,
-            )
+        init_form_widgets(self, self.view, request)
 
 
 class SBAdminBaseForm(SBAdminBaseFormInit, forms.ModelForm):

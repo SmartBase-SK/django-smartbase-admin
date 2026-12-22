@@ -1,5 +1,5 @@
 import json
-import sys
+from functools import partial
 from html.parser import HTMLParser
 
 import nh3
@@ -17,7 +17,7 @@ from django.core.exceptions import (
     PermissionDenied,
     ValidationError,
 )
-from django.db.models import ForeignKey, OneToOneField
+from django.db.models import ForeignKey, OneToOneField, QuerySet
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils.formats import get_format
@@ -89,6 +89,9 @@ class SBAdminBaseWidget(ContextMixin):
     def __init__(self, form_field=None, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.form_field = form_field
+
+    def init_widget_static(self, owner, field_name, request):
+        """Called when an admin builds the form class, there is no form yet."""
 
     def init_widget_dynamic(self, form, form_field, field_name, view, request):
         self.form_field = form_field
@@ -1187,14 +1190,16 @@ class SBAdminAutocompleteWidget(
     view = None
     form = None
     field_name = None
-    initialised = None
+    # The admin whose formfield_for_* created the widget, None for a declared field.
+    owner = None
+    created_object = None
+    created_from_value = None
     allow_add = None
     create_value_field = None
     default_create_data = None
     forward_to_create = None
     reload_on_save = None
     full_width = False
-    REQUEST_CREATED_DATA_KEY = "autocomplete_created_data"
 
     def __init__(self, form_field=None, *args, **kwargs):
         attrs = kwargs.pop("attrs", None)
@@ -1212,9 +1217,10 @@ class SBAdminAutocompleteWidget(
 
     def get_id(self):
         base_id = super().get_id()
-        if self.form:
-            base_id += f"_{self.form.__class__.__name__}"
-            action_id = getattr(self.form, "sbadmin_action_id", None)
+        owner = self.owner or self.form
+        if owner:
+            base_id += f"_{owner.__class__.__name__}"
+            action_id = getattr(owner, "sbadmin_action_id", None)
             if action_id:
                 separator = ACTION_AUTOCOMPLETE_MODIFIER_SEPARATOR
                 base_id = f"{action_id}{separator}{base_id}"
@@ -1229,30 +1235,45 @@ class SBAdminAutocompleteWidget(
             object_id=object_id,
         )
 
+    def init_widget_static(self, owner, field_name, request):
+        self.owner = owner
+        self.view = owner
+        self.field_name = field_name
+        # A field can be missing in the form autocomplete is resolved with, the add
+        # form differs from the change form. The form instance replaces the entry.
+        request.request_data.autocomplete_map.setdefault(self.get_id(), self)
+
     def init_widget_dynamic(
         self, form, form_field, field_name, view, request, default_create_data=None
     ):
         super().init_widget_dynamic(form, form_field, field_name, view, request)
-        self.bound_form = form
-        if self.initialised:
+        if self.form is form:
             return
-        self.initialised = True
         self.field_name = field_name
         self.view = view
         self.form = form
         self.default_create_data = default_create_data or {}
+        self.created_object = None
+        self.created_from_value = None
+        if isinstance(form, forms.BaseForm):
+            # Cleaning is the only step where a value may be checked or created:
+            # Django also reads the widget value to render and to detect changes.
+            field_clean = type(form_field).clean.__get__(form_field)
+            form_field.clean = partial(self.clean_form_field, field_clean)
+        request_data = getattr(request, "request_data", None)
         self.init_autocomplete_widget_static(
             self.field_name,
             self.model,
-            request.request_data.configuration,
+            getattr(request_data, "configuration", None),
         )
-        request.request_data.register_autocomplete_view(self)
+        if request_data is not None:
+            request_data.register_autocomplete_view(self)
 
     def get_field_name(self):
         return self.field_name
 
     def get_selected_option_cache_key(self, request):
-        formset = getattr(getattr(self, "bound_form", None), "_sbadmin_formset", None)
+        formset = getattr(self.form, "_sbadmin_formset", None)
         formset_prefix = getattr(formset, "prefix", "") or ""
         return RequestCacheKey.autocomplete_selected_options(
             self.get_id(),
@@ -1262,7 +1283,7 @@ class SBAdminAutocompleteWidget(
         )
 
     def get_selected_option_items_from_cache(self, request, parsed_value):
-        formset = getattr(getattr(self, "bound_form", None), "_sbadmin_formset", None)
+        formset = getattr(self.form, "_sbadmin_formset", None)
         if formset is None:
             return None
 
@@ -1327,12 +1348,17 @@ class SBAdminAutocompleteWidget(
         parsed_value = None
         selected_options = []
         has_bound_value = bool(value)
-        if value:
-            parsed_value = self.parse_value_from_input(threadsafe_request, value)
-            is_create = self.parse_is_create_from_input(
-                threadsafe_request,
-                threadsafe_request.request_data.request_post.get(name),
+        if value and self.created_object is not None:
+            parsed_value = self.get_value(threadsafe_request, self.created_object)
+            selected_options.append(
+                {
+                    "value": parsed_value,
+                    "label": self.get_label(threadsafe_request, self.created_object),
+                }
             )
+        elif value:
+            parsed_value = self.parse_value_from_input(threadsafe_request, value)
+            is_create = self.is_create_submitted(threadsafe_request, name)
             if is_create:
                 errors = getattr(self.form, "errors", {})
                 if errors.get(self.field_name):
@@ -1359,17 +1385,7 @@ class SBAdminAutocompleteWidget(
                             }
                         )
                 except ValueError:
-                    new_object_id = threadsafe_request.request_data.additional_data.get(
-                        self.REQUEST_CREATED_DATA_KEY, {}
-                    ).get(self.field_name)
-                    if new_object_id:
-                        selected_options.append(
-                            {
-                                "value": new_object_id,
-                                "label": value,
-                            }
-                        )
-                    elif hasattr(self.form, "add_error"):
+                    if is_create and getattr(self.form, "is_bound", False):
                         self.form.add_error(
                             self.field_name,
                             _(
@@ -1456,40 +1472,16 @@ class SBAdminAutocompleteWidget(
         model_field = getattr(self.field, "model_field", None)
         return not (model_field and (model_field.one_to_one or model_field.many_to_one))
 
-    def _is_in_validation_context(self):
-        """
-        Check if value_from_datadict is being called during form validation
-        (full_clean, _clean_fields, etc.) vs. during change detection by formsets.
+    def get_submitted_data(self, request):
+        if getattr(self.form, "is_bound", False):
+            return self.form.data
+        return getattr(request.request_data, "request_post", {})
 
-        Returns True if called during actual validation, False if called during
-        change detection or other non-validation contexts.
-
-        Uses sys._getframe() instead of inspect.currentframe() for better performance,
-        as this method is called frequently during form processing.
-        """
-        # Get the call stack - using sys._getframe() for better performance
-        # sys._getframe(1) gets the caller's frame (skipping this method)
-        try:
-            current_frame = sys._getframe(1)
-        except ValueError:
-            # Fallback if _getframe is not available (unlikely in CPython)
-            return False
-
-        # Look for validation-related methods in the call stack
-        validation_methods = {
-            "_clean_bound_field",
-        }
-
-        # Walk up the call stack
-        depth = 0
-        while current_frame and depth < 5:  # Limit depth to avoid infinite loops
-            method_name = current_frame.f_code.co_name
-            if method_name in validation_methods:
-                return True
-            current_frame = current_frame.f_back
-            depth += 1
-
-        return False
+    def is_create_submitted(self, request, name):
+        is_create = self.parse_is_create_from_input(
+            request, self.get_submitted_data(request).get(name)
+        )
+        return True in is_create if isinstance(is_create, list) else bool(is_create)
 
     def get_forward_data(self, request, name):
         """Resolve ``self.forward`` field names against the submitted form
@@ -1503,12 +1495,9 @@ class SBAdminAutocompleteWidget(
         if not getattr(self, "forward", None):
             return forward_data
 
-        post_data = getattr(request.request_data, "request_post", {})
+        post_data = self.get_submitted_data(request)
         if not post_data:
             return forward_data
-
-        form = getattr(self, "form", None)
-        form_model = getattr(form, "model", None)
 
         for forward_field in self.forward:
             name_parts = name.split("-")
@@ -1519,51 +1508,72 @@ class SBAdminAutocompleteWidget(
             if forward_field_name not in post_data:
                 continue
 
-            raw_value = post_data.get(forward_field_name)
-            self._validate_forwarded_value(
-                request, form, form_model, forward_field, raw_value
+            raw_value = self.get_forwarded_raw_value(
+                post_data, forward_field, forward_field_name
             )
+            self._validate_forwarded_value(request, forward_field, raw_value)
             forward_data[forward_field] = raw_value
 
         return forward_data
 
-    def _validate_forwarded_value(
-        self, request, form, form_model, field_name, raw_value
-    ):
-        if form is None or form_model is None:
-            return
-        try:
-            model_field = form_model._meta.get_field(field_name)
-        except FieldDoesNotExist:
-            return
-        if not isinstance(model_field, (ForeignKey, OneToOneField)):
+    def get_forwarded_raw_value(self, post_data, field_name, html_name):
+        """The value autocomplete.js forwards while the user searches."""
+        source_field = getattr(self.form, "fields", {}).get(field_name)
+        source_widget = getattr(source_field, "widget", None)
+        if hasattr(post_data, "getlist"):
+            values = post_data.getlist(html_name)
+            if len(values) > 1:
+                if isinstance(source_widget, forms.CheckboxSelectMultiple):
+                    return values
+                if isinstance(source_widget, forms.SelectMultiple):
+                    return values[0]
+        return post_data.get(html_name)
+
+    def references_model(self, field_name):
+        """Whether the forwarded field is a foreign key of the form model, or of
+        the object that is going to be created with it."""
+        models = [
+            getattr(getattr(self.form, "_meta", None), "model", None)
+            or getattr(self.form, "model", None)
+        ]
+        if field_name in (self.forward_to_create or []):
+            models.append(self.model)
+        for model in filter(None, models):
+            try:
+                model_field = model._meta.get_field(field_name)
+            except FieldDoesNotExist:
+                continue
+            if isinstance(model_field, (ForeignKey, OneToOneField)):
+                return True
+        return False
+
+    def _validate_forwarded_value(self, request, field_name, raw_value):
+        source_field = getattr(self.form, "fields", {}).get(field_name)
+        if not isinstance(
+            source_field, forms.ModelChoiceField
+        ) and not self.references_model(field_name):
             return
 
-        parsed = self.parse_value_from_input(request, raw_value)
-        if parsed is None:
-            return
-        if not isinstance(parsed, list):
-            parsed = [parsed]
-        pks = [p for p in parsed if p]
-        if not pks:
+        values = self.parse_value_list_from_input(request, raw_value)
+        if source_field is not None:
+            initial = self.get_initial_values(request, source_field, field_name)
+            values = [value for value in values if str(value) not in initial]
+        if not values:
             return
 
-        source_field = form.fields.get(field_name)
-        get_qs = getattr(getattr(source_field, "widget", None), "get_queryset", None)
+        source_widget = getattr(source_field, "widget", None)
+        get_qs = getattr(source_widget, "get_queryset", None)
         qs = (
             get_qs(request)
             if callable(get_qs)
             else getattr(source_field, "queryset", None)
         )
-        # Fail closed: the form model declares this as a FK but we can't
+        # Fail closed: the source field references a model but we can't
         # locate a queryset to validate against, so we can't prove the PK
         # is reachable for the current user.
-        if qs is None or qs.filter(pk__in=pks).count() != len(pks):
-            raise ValidationError(
-                self.form_field.error_messages["invalid_choice"],
-                code="invalid_choice",
-                params={"value": raw_value},
-            )
+        key = getattr(source_field, "to_field_name", None) or "pk"
+        if qs is None or self.find_unreachable_value(qs, key, values) is not None:
+            raise self.get_invalid_choice_error(raw_value)
 
     def get_forward_data_to_create(self, request, forward_data):
         forward_data_to_create = {}
@@ -1574,96 +1584,169 @@ class SBAdminAutocompleteWidget(
             # If forwarding a FK value from the parent form (e.g. for dependent dropdowns),
             # store it under `<field>_id` so `Model(**kwargs)` accepts the raw PK.
             store_key = field_name
-            form_model = getattr(getattr(self, "form", None), "model", None)
-            if form_model is not None:
-                try:
-                    form_model_field = form_model._meta.get_field(field_name)
-                except FieldDoesNotExist:
-                    form_model_field = None
-                if isinstance(form_model_field, (ForeignKey, OneToOneField)):
-                    store_key = form_model_field.attname
+            try:
+                model_field = self.model._meta.get_field(field_name)
+            except FieldDoesNotExist:
+                model_field = None
+            if isinstance(model_field, (ForeignKey, OneToOneField)):
+                store_key = model_field.attname
 
-            forward_data_to_create[store_key] = self.parse_value_from_input(
-                request, value
-            )
-            if not self.is_multiselect():
-                forward_data_to_create[store_key] = next(
-                    iter(forward_data_to_create[store_key]), None
-                )
+            parsed_value = self.parse_value_from_input(request, value)
+            if not self.is_multiselect() and isinstance(parsed_value, list):
+                parsed_value = next(iter(parsed_value), None)
+            forward_data_to_create[store_key] = parsed_value
 
         return forward_data_to_create
 
     def value_from_datadict(self, data, files, name):
         input_value = super().value_from_datadict(data, files, name)
-        threadsafe_request = SBAdminThreadLocalService.get_request()
-        parsed_value = self.parse_value_from_input(threadsafe_request, input_value)
-        if parsed_value is None:
+        parsed_value = self.parse_value_from_input(
+            SBAdminThreadLocalService.get_request(), input_value
+        )
+        if self.is_multiselect():
             return parsed_value
+        if isinstance(parsed_value, list):
+            return next(iter(parsed_value), None)
+        return None if parsed_value == "" else parsed_value
 
-        if not self.is_multiselect():
-            parsed_value = next(iter(parsed_value), None)
+    def get_initial_values(self, request, form_field, field_name):
+        initial = self.form.get_initial_for_field(form_field, field_name)
+        if isinstance(initial, (QuerySet, tuple, set)):
+            initial = list(initial)
+        return {
+            str(form_field.prepare_value(value))
+            for value in self.parse_value_list_from_input(request, initial)
+        }
 
-        # Only perform validation during actual form cleaning, not during change detection
-        # by inline formsets or during HTML rendering
-        is_in_validation = self._is_in_validation_context()
-        if is_in_validation:
-            try:
-                has_changed = self.form_field.has_changed(
-                    self.form.initial.get(self.field_name, None), parsed_value
-                )
-            except AttributeError:
-                has_changed = False
-            if has_changed:
-                parsed_is_create = self.parse_is_create_from_input(
-                    threadsafe_request, input_value
-                )
-                if not self.is_multiselect():
-                    parsed_is_create = next(iter(parsed_is_create), None)
-                base_qs = self.get_queryset(threadsafe_request)
-                forward_data = self.get_forward_data(threadsafe_request, name)
-                qs = self.filter_search_queryset(
-                    threadsafe_request,
-                    base_qs,
-                    forward_data=forward_data,
-                )
-                self.form_field.queryset = qs
-                parsed_value = self.validate(
-                    parsed_value,
-                    qs,
-                    threadsafe_request,
-                    forward_data,
-                    parsed_is_create,
-                )
+    @staticmethod
+    def find_unreachable_value(queryset, key, values):
+        """First of ``values`` the queryset does not contain, None if it has all."""
+        try:
+            found = set(
+                queryset.filter(**{f"{key}__in": values}).values_list(key, flat=True)
+            )
+        except (TypeError, ValueError, ValidationError):
+            return values[0]
+        if len(found) == len({str(value) for value in values}):
+            return None
+        found = {str(value) for value in found}
+        return next((value for value in values if str(value) not in found), values[0])
 
-        return parsed_value
+    def get_invalid_choice_error(self, value):
+        return ValidationError(
+            self.form_field.error_messages.get(
+                "invalid_choice",
+                forms.ModelChoiceField.default_error_messages["invalid_choice"],
+            ),
+            code="invalid_choice",
+            params={"value": value},
+        )
+
+    def keeps_field_queryset(self):
+        """Whether the queryset of the form field has to offer the value as well.
+
+        A field built by the admin carries ``limit_choices_to`` and the querysets
+        set in ``formfield_for_*``. For a declared field only the widget decides.
+        """
+        return self.owner is not None
+
+    def clean_form_field(self, field_clean, value):
+        """Runs instead of ``clean`` of the form field.
+
+        A newly selected value has to be one the widget offers to the user. A value
+        that was there before passes, so older records stay editable.
+        """
+        form_field = self.form_field
+        if (
+            form_field.widget is not self
+            or form_field.disabled
+            or value in list(form_field.empty_values)
+        ):
+            return field_clean(value)
+
+        request = SBAdminThreadLocalService.get_request()
+        name = self.form.add_prefix(self.field_name)
+        is_create = self.should_create_new_obj() and self.is_create_submitted(
+            request, name
+        )
+        values = self.parse_value_list_from_input(request, value)
+        initial = self.get_initial_values(request, form_field, self.field_name)
+        if not is_create and {str(item) for item in values} == initial:
+            self.allow_submitted_values(values)
+            return field_clean(value)
+
+        forward_data = self.get_forward_data(request, name)
+        queryset = self.filter_search_queryset(
+            request, self.get_queryset(request), forward_data=forward_data
+        )
+        if is_create:
+            return self.clean_created_value(
+                field_clean, value, queryset, request, forward_data
+            )
+        if not isinstance(form_field, forms.ModelChoiceField):
+            return field_clean(value)
+
+        new_values = [item for item in values if str(item) not in initial]
+        if new_values:
+            self.validate_new_values(request, new_values, queryset)
+        if len(new_values) < len(values):
+            self.allow_submitted_values(values)
+        elif not self.keeps_field_queryset():
+            form_field.queryset = queryset
+        return field_clean(value)
+
+    def allow_submitted_values(self, values):
+        """Let the field accept values that are already checked by the widget."""
+        form_field = self.form_field
+        if self.keeps_field_queryset() or not isinstance(
+            form_field, forms.ModelChoiceField
+        ):
+            return
+        key = form_field.to_field_name or "pk"
+        form_field.queryset = self.model._default_manager.filter(
+            **{f"{key}__in": values}
+        )
+
+    def validate_new_values(self, request, values, queryset):
+        unreachable = self.find_unreachable_value(
+            queryset, self.form_field.to_field_name or "pk", values
+        )
+        if unreachable is not None:
+            raise self.get_invalid_choice_error(unreachable)
 
     def should_create_new_obj(self):
         return self.allow_add and self.create_value_field
 
+    def clean_created_value(self, field_clean, value, queryset, request, forward_data):
+        key = getattr(self.form_field, "to_field_name", None) or "pk"
+        if not self.keeps_field_queryset():
+            self.form_field.queryset = queryset
+        # A form can be cleaned more than once, the object is created only once.
+        if self.created_object is not None and self.created_from_value == value:
+            return field_clean(getattr(self.created_object, key))
+
+        new_obj = self.create_new_obj(value, queryset, request, forward_data)
+        try:
+            created_object = queryset.filter(pk=new_obj.pk).first()
+            if created_object is None:
+                raise self.get_invalid_choice_error(value)
+            cleaned_value = field_clean(getattr(new_obj, key))
+        except ValidationError:
+            new_obj.delete()
+            raise self.get_invalid_choice_error(value)
+        self.created_object = created_object
+        self.created_from_value = value
+        return cleaned_value
+
     def create_new_obj(self, value, queryset, request, forward_data):
-        if isinstance(value, list):
-            # TODO: multiselect creation
-            return self.form_field.to_python(value)
-        else:
-            self._check_create_permission(request, queryset.model)
-            forward_data_to_create = self.get_forward_data_to_create(
-                request, forward_data
-            )
-            data_to_create = {
+        self._check_create_permission(request, queryset.model)
+        return queryset.model.objects.create(
+            **{
                 self.create_value_field: value,
                 **self.default_create_data,
-                **forward_data_to_create,
+                **self.get_forward_data_to_create(request, forward_data),
             }
-            new_obj = queryset.model.objects.create(**data_to_create)
-            try:
-                return self.form_field.to_python(new_obj.id)
-            except ValidationError:
-                new_obj.delete()
-                raise ValidationError(
-                    self.form_field.error_messages["invalid_choice"],
-                    code="invalid_choice",
-                    params={"value": value},
-                )
+        )
 
     def _check_create_permission(self, request, model):
         # Route through the registered SBAdmin admin so SBAdminRoleConfiguration
@@ -1679,23 +1762,6 @@ class SBAdminAutocompleteWidget(
             if user is not None and user.has_perm(perm):
                 return
         raise PermissionDenied
-
-    def validate(self, value, queryset, request, forward_data, is_create=False):
-        is_create_value = (
-            True in is_create if isinstance(is_create, list) else is_create
-        )
-        if is_create_value and self.should_create_new_obj():
-            new_object = self.create_new_obj(value, queryset, request, forward_data)
-            request.request_data.additional_data[self.REQUEST_CREATED_DATA_KEY] = (
-                request.request_data.additional_data.get(
-                    self.REQUEST_CREATED_DATA_KEY, {}
-                )
-            )
-            request.request_data.additional_data[self.REQUEST_CREATED_DATA_KEY][
-                self.field_name
-            ] = new_object.pk
-            return new_object
-        return self.form_field.to_python(value)
 
     @classmethod
     def apply_to_model_field(cls, model_field):
@@ -1951,27 +2017,27 @@ class SBAdminTreeWidget(SBAdminTreeWidgetMixin, SBAdminAutocompleteWidget):
                 return parent
         return None
 
-    def value_from_datadict(self, data, files, name):
-        input_value = data.get(name)
-        threadsafe_request = SBAdminThreadLocalService.get_request()
-        parsed_value = self.parse_value_from_input(threadsafe_request, input_value)
-        obj = self.form.instance
-        if (
-            obj
-            and parsed_value
-            and self.relationship_pick_mode == self.RELATIONSHIP_PICK_MODE_PARENT
-        ):
-            if obj.id == parsed_value:
-                raise ValidationError(_("Cannot set parent to itself"))
-            qs = self.get_queryset(threadsafe_request).order_by(*self.order_by)
-            tree_data = self.format_tree_data(threadsafe_request, qs)
-            children = self.get_descendants_from_tree_data(tree_data, obj.id)
-            children_ids = []
-            for child in children:
-                children_ids.append(child.get("key"))
-            if input_value in children_ids:
-                raise ValidationError(_("Cannot set parent to it's own child"))
-        return parsed_value
+    def keeps_field_queryset(self):
+        return True
+
+    def validate_new_values(self, request, values, queryset):
+        if self.relationship_pick_mode == self.RELATIONSHIP_PICK_MODE_PARENT:
+            self.validate_parent(request, values)
+        super().validate_new_values(request, values, queryset)
+
+    def validate_parent(self, request, values):
+        object_id = getattr(getattr(self.form, "instance", None), "pk", None)
+        if object_id is None:
+            return
+        selected = {str(value) for value in values}
+        if str(object_id) in selected:
+            raise ValidationError(_("Cannot set parent to itself"))
+        tree_data = self.format_tree_data(
+            request, self.get_queryset(request).order_by(*self.order_by)
+        )
+        descendants = self.get_descendants_from_tree_data(tree_data, object_id)
+        if selected & {child.get("key") for child in descendants}:
+            raise ValidationError(_("Cannot set parent to it's own child"))
 
 
 class SBAdminDateTimeRangeWidget(SBAdminBaseWidget, RangeWidget):

@@ -2,7 +2,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import PermissionDenied
 from django.test import RequestFactory, TestCase
 from filer.models import Folder
 
@@ -31,43 +31,6 @@ class AutocompleteParentPreselectConfiguration:
 
     def has_permission(self, *args, **kwargs):
         return True
-
-
-class ForwardedFkReachabilityTest(TestCase):
-    def setUp(self):
-        self.visible = Folder.objects.create(name="visible")
-        self.hidden = Folder.objects.create(name="hidden")
-
-    def _widget(self, restricted_qs):
-        widget = SBAdminAutocompleteWidget.__new__(SBAdminAutocompleteWidget)
-        widget.form_field = SimpleNamespace(error_messages={"invalid_choice": "bad"})
-        form = SimpleNamespace(
-            model=Folder,
-            fields={
-                "parent": SimpleNamespace(
-                    queryset=restricted_qs,
-                    widget=SimpleNamespace(),
-                )
-            },
-        )
-        widget.form = form
-        return widget, form
-
-    def _raw(self, pk):
-        return json.dumps([{"value": pk, "label": "x"}])
-
-    def test_unreachable_fk_raises(self):
-        widget, form = self._widget(Folder.objects.filter(pk=self.visible.pk))
-        with self.assertRaises(ValidationError):
-            widget._validate_forwarded_value(
-                None, form, Folder, "parent", self._raw(self.hidden.pk)
-            )
-
-    def test_reachable_fk_passes(self):
-        widget, form = self._widget(Folder.objects.filter(pk=self.visible.pk))
-        widget._validate_forwarded_value(
-            None, form, Folder, "parent", self._raw(self.visible.pk)
-        )
 
 
 class AutocompleteCreatePermissionTest(TestCase):
